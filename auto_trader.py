@@ -69,20 +69,21 @@ def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: 
         liq_price = float(pos.get("liq_price", 0.0))
         is_short = size < 0
 
-        # 分離マージンのロスカット価格がSLより手前に来ないよう、自動で証拠金バッファを追加
+        # 分離マージン時のみ、ロスカット価格がSLより手前に来ないよう証拠金バッファを追加
         sl_target = signal["stop_loss"]
-        if is_short and liq_price > 0 and liq_price <= max(sl_target, price + tf_1h.atr * 0.9):
-            try:
-                trader._request("POST", f"/api/v4/futures/usdt/positions/{contract}/margin", "change=8")
-                log(f"[{contract}] ロスカット予防のため証拠金バッファ(+8 USDT)を自動追加しました")
-            except Exception:
-                pass
-        elif not is_short and liq_price > 0 and liq_price >= min(sl_target, price - tf_1h.atr * 0.9):
-            try:
-                trader._request("POST", f"/api/v4/futures/usdt/positions/{contract}/margin", "change=8")
-                log(f"[{contract}] ロスカット予防のため証拠金バッファ(+8 USDT)を自動追加しました")
-            except Exception:
-                pass
+        if int(pos.get("leverage", 0)) > 0:
+            if is_short and liq_price > 0 and liq_price <= max(sl_target, price + tf_1h.atr * 0.9):
+                try:
+                    trader._request("POST", f"/api/v4/futures/usdt/positions/{contract}/margin", "change=8")
+                    log(f"[{contract}] ロスカット予防のため証拠金バッファ(+8 USDT)を自動追加しました")
+                except Exception:
+                    pass
+            elif not is_short and liq_price > 0 and liq_price >= min(sl_target, price - tf_1h.atr * 0.9):
+                try:
+                    trader._request("POST", f"/api/v4/futures/usdt/positions/{contract}/margin", "change=8")
+                    log(f"[{contract}] ロスカット予防のため証拠金バッファ(+8 USDT)を自動追加しました")
+                except Exception:
+                    pass
 
         # 含み益が 1.2 * 1h ATR 以上伸びたら、損切りラインを建値付近（トレール）へ引き上げる
         if is_short and (entry_price - price) >= tf_1h.atr * 1.2:
@@ -102,16 +103,28 @@ def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: 
                     trader.place_price_trigger_order(contract, be_price, 2, "close-long-position")
                     log(f"[{contract}] 含み益拡大のためSLを建値防衛ライン({be_price})へ移動しました")
 
-        if not price_orders:
-            sl_price = signal["stop_loss"]
-            if is_short and sl_price <= price:
-                sl_price = round(price + tf_1h.atr * 1.5, decimals)
-            elif not is_short and sl_price >= price:
-                sl_price = round(price - tf_1h.atr * 1.5, decimals)
+        # 決済用トリガーの向き不整合チェック（size != 0 かつポジションと同符号の無効トリガーを削除）
+        valid_price_orders = []
+        for po in price_orders:
+            init_size = int(po.get("initial", {}).get("size", 0))
+            is_invalid_sign = (not is_short and init_size > 0) or (is_short and init_size < 0)
+            if is_invalid_sign:
+                trader._request("DELETE", f"/api/v4/futures/usdt/price_orders/{po['id']}")
+                log(f"[{contract}] 決済方向の誤った古いトリガー注文(ID:{po['id']}, size:{init_size})を自動削除しました")
+            else:
+                valid_price_orders.append(po)
 
-            rule = 1 if is_short else 2
+        sl_rule = 1 if is_short else 2
+        has_sl = any(po.get("trigger", {}).get("rule") == sl_rule for po in valid_price_orders)
+        if not has_sl:
+            sl_price = signal["stop_loss"]
+            if is_short and (sl_price <= price or sl_price <= 0):
+                sl_price = round(price + tf_1h.atr * 1.2, decimals)
+            elif not is_short and (sl_price >= price or sl_price <= 0):
+                sl_price = round(price - tf_1h.atr * 1.2, decimals)
+
             order_type = "close-short-position" if is_short else "close-long-position"
-            trader.place_price_trigger_order(contract, sl_price, rule, order_type)
+            trader.place_price_trigger_order(contract, sl_price, sl_rule, order_type)
             log(f"[{contract}] 保有ポジション({size}枚)に自動損切り(SL)をセット: {sl_price}")
 
         reduce_orders = [o for o in open_orders if o.get("is_reduce_only")]
@@ -235,7 +248,7 @@ def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: 
             "POST",
             "/api/v4/futures/usdt/price_orders",
             payload={
-                "initial": {"contract": contract, "size": contracts, "price": "0", "tif": "ioc", "reduce_only": True},
+                "initial": {"contract": contract, "size": -contracts, "price": "0", "tif": "ioc", "reduce_only": True},
                 "trigger": {"strategy_type": 0, "price_type": 0, "price": str(sl_p), "rule": 2, "expiration": 86400 * 3},
             },
         )
@@ -243,7 +256,7 @@ def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: 
             "POST",
             "/api/v4/futures/usdt/price_orders",
             payload={
-                "initial": {"contract": contract, "size": contracts, "price": "0", "tif": "ioc", "reduce_only": True},
+                "initial": {"contract": contract, "size": -contracts, "price": "0", "tif": "ioc", "reduce_only": True},
                 "trigger": {"strategy_type": 0, "price_type": 0, "price": str(tp_p), "rule": 1, "expiration": 86400 * 3},
             },
         )
