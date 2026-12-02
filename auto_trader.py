@@ -42,7 +42,12 @@ def cleanup_contract_orders(trader: GateTrader, contract: str) -> None:
     trader._request("DELETE", "/api/v4/futures/usdt/price_orders", f"contract={contract}")
 
 
-def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: float) -> None:
+def ensure_orders_for_contract(
+    trader: GateTrader,
+    contract: str,
+    total_equity: float,
+    allow_new_entry: bool = True,
+) -> None:
     """銘柄ごとの大循環MACDシグナルを判定し、注文更新および保有ポジションのTP/SL管理を行う。"""
     spec = CONTRACT_SPECS[contract]
     decimals = 2 if contract != "BTC_USDT" else 1
@@ -148,6 +153,12 @@ def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: 
         cleanup_contract_orders(trader, contract)
         log(f"[{contract}] 決済後に残っていた古いトリガー注文({len(price_orders)}件)を自動削除しました")
         price_orders = []
+
+    if not allow_new_entry:
+        if entry_orders or price_orders:
+            cleanup_contract_orders(trader, contract)
+            log(f"[{contract}] 新規エントリー停止銘柄の待機注文を自動削除しました")
+        return
 
     # 米国時間オープン前後の荒れやすい時間帯は新規エントリーを見送る（保有中の決済管理は通常通り動く）
     if is_us_open_whipsaw_window():
@@ -264,15 +275,22 @@ def ensure_orders_for_contract(trader: GateTrader, contract: str, total_equity: 
 
 
 def run_cycle(trader: GateTrader) -> None:
-    """1サイクル分の全銘柄チェックと注文管理を実行する。"""
+    """1サイクル分のBTC特化エントリーおよび既存ポジション・残注文の管理を実行する。"""
     acc = trader.get_account()
     total_equity = float(acc.get("total", 100.0))
     avail = float(acc.get("available", 100.0))
     pnl = float(acc.get("unrealised_pnl", 0.0))
     log(f"=== 口座チェック: 総資産={total_equity:.2f} USDT (利用可能={avail:.2f}, 含み損益={pnl:+.2f}) ===")
 
-    for contract in ["BTC_USDT", "ETH_USDT", "SOL_USDT"]:
-        ensure_orders_for_contract(trader, contract, total_equity)
+    ensure_orders_for_contract(trader, "BTC_USDT", total_equity, allow_new_entry=True)
+
+    # ETH・SOLは新規エントリー停止。保有ポジションや残注文がある間だけ決済管理とお掃除を継続する
+    all_positions = trader.get_positions()
+    for contract in ["ETH_USDT", "SOL_USDT"]:
+        has_pos = any(p.get("contract") == contract for p in all_positions)
+        has_orders = bool(trader.get_open_orders(contract) or trader.get_price_orders(contract))
+        if has_pos or has_orders:
+            ensure_orders_for_contract(trader, contract, total_equity, allow_new_entry=False)
 
 
 def main() -> None:

@@ -133,8 +133,22 @@ def fetch_timeframe_analysis(contract: str, interval: str, limit: int = 150) -> 
         f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks"
         f"?contract={contract}&interval={interval}&limit={limit}"
     )
-    req = urllib.request.urlopen(url, timeout=10)
-    candles = json.loads(req.read().decode("utf-8"))
+    candles = None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(url, timeout=15) as req:
+                candles = json.loads(req.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as err:
+            if err.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            raise
 
     closes = [float(c["c"]) for c in candles]
     highs = [float(c["h"]) for c in candles]
@@ -292,32 +306,43 @@ class GateTrader:
         self.base_url = "https://api.gateio.ws"
 
     def _request(self, method: str, path: str, query_string: str = "", payload: dict | None = None) -> dict | list:
-        """署名付きHTTPリクエストを送信してJSONレスポンスを返す。"""
+        """署名付きHTTPリクエストを送信してJSONレスポンスを返す（一時エラー時はGET/DELETEのみリトライ）。"""
         body = json.dumps(payload) if payload is not None else ""
-        timestamp = str(int(time.time()))
         hashed_body = hashlib.sha512(body.encode("utf-8")).hexdigest()
-        sign_string = f"{method}\n{path}\n{query_string}\n{hashed_body}\n{timestamp}"
-        signature = hmac.new(
-            self.api_secret.encode("utf-8"),
-            sign_string.encode("utf-8"),
-            hashlib.sha512,
-        ).hexdigest()
-        headers = {
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "KEY": self.api_key,
-            "Timestamp": timestamp,
-            "SIGN": signature,
-        }
         url = self.base_url + path + (f"?{query_string}" if query_string else "")
         data = body.encode("utf-8") if body else None
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as err:
-            error_body = err.read().decode("utf-8", errors="ignore")
-            raise RuntimeError(f"Gate.io API応答 ({err.code}): {error_body}") from err
+        can_retry = method in ("GET", "DELETE")
+
+        for attempt in range(1, 4):
+            timestamp = str(int(time.time()))
+            sign_string = f"{method}\n{path}\n{query_string}\n{hashed_body}\n{timestamp}"
+            signature = hmac.new(
+                self.api_secret.encode("utf-8"),
+                sign_string.encode("utf-8"),
+                hashlib.sha512,
+            ).hexdigest()
+            headers = {
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "KEY": self.api_key,
+                "Timestamp": timestamp,
+                "SIGN": signature,
+            }
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                error_body = err.read().decode("utf-8", errors="ignore")
+                if can_retry and err.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(2 * attempt)
+                    continue
+                raise RuntimeError(f"Gate.io API応答 ({err.code}): {error_body}") from err
+            except (urllib.error.URLError, TimeoutError):
+                if can_retry and attempt < 3:
+                    time.sleep(2 * attempt)
+                    continue
+                raise
 
     def get_account(self) -> dict:
         """USDT先物口座の残高と証拠金情報を取得する。"""
