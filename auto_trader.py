@@ -219,10 +219,15 @@ def ensure_orders_for_contract(
         log(f"[{contract}] 現在値={price} | 判定={signal['signal_grade']} | 新規注文なし（待機）")
         return
 
-    # 3. クロスマージン＋限界レバレッジ(200倍/100倍)で攻めの複利ロット発注
+    # 3. クロスマージン＋限界レバレッジ(200倍/100倍) ＋ ボラ連動の自動ロット調整
+    #    残高100 USDT未満は攻め重視（1回の最大損切り30%＝利確約+62%）、
+    #    100 USDT以上に育ったら堅実複利モード（1回の最大損切り20%＝利確約+42%）へ自動シフトする
     trader.set_max_leverage(contract)
-    mult = 20.0 if contract in ("BTC_USDT", "ETH_USDT") else 15.0
-    notional = total_equity * mult
+    base_mult = 20.0 if contract in ("BTC_USDT", "ETH_USDT") else 15.0
+    max_risk_ratio = 0.30 if total_equity < 100.0 else 0.20
+    sl_pct = max((tf_1h.atr * 1.2) / price, 0.005)
+    effective_mult = min(base_mult, max_risk_ratio / sl_pct)
+    notional = total_equity * effective_mult
     contracts = max(int(round((notional / price) / spec["multiplier"])), 1)
 
     if want_short:
@@ -247,7 +252,7 @@ def ensure_orders_for_contract(
                 "trigger": {"strategy_type": 0, "price_type": 0, "price": str(tp_p), "rule": 2, "expiration": 86400 * 3},
             },
         )
-        log(f"[{contract}] 最新ショート指値を配置: -{contracts}枚 @ {entry_p} (SL:{sl_p} / TP:{tp_p})")
+        log(f"[{contract}] 最新ショート指値を配置: -{contracts}枚(実効{effective_mult:.1f}倍) @ {entry_p} (SL:{sl_p} / TP:{tp_p})")
 
     elif want_long:
         entry_p = target_entry_p
@@ -271,7 +276,7 @@ def ensure_orders_for_contract(
                 "trigger": {"strategy_type": 0, "price_type": 0, "price": str(tp_p), "rule": 1, "expiration": 86400 * 3},
             },
         )
-        log(f"[{contract}] 最新ロング指値を配置: +{contracts}枚 @ {entry_p} (SL:{sl_p} / TP:{tp_p})")
+        log(f"[{contract}] 最新ロング指値を配置: +{contracts}枚(実効{effective_mult:.1f}倍) @ {entry_p} (SL:{sl_p} / TP:{tp_p})")
 
 
 def run_cycle(trader: GateTrader) -> None:
