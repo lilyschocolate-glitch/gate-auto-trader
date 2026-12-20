@@ -279,6 +279,95 @@ def ensure_orders_for_contract(
         log(f"[{contract}] 最新ロング指値を配置: +{contracts}枚(実効{effective_mult:.1f}倍) @ {entry_p} (SL:{sl_p} / TP:{tp_p})")
 
 
+import json
+import urllib.request
+
+
+def push_status_to_sheet(trader: GateTrader) -> None:
+    """最新の口座・ポジション・大循環MACD状況をGoogleスプレッドシートへ送信する。"""
+    webhook_url = os.environ.get("STATUS_WEBHOOK_URL", "").strip()
+    if not webhook_url:
+        return
+
+    try:
+        acc = trader.get_account()
+        jst_now = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M:%S")
+        all_positions = trader.get_positions()
+        rows = []
+
+        for contract in ["BTC_USDT", "ETH_USDT", "SOL_USDT"]:
+            decimals = 1 if contract == "BTC_USDT" else 2
+            analyses = {
+                tf: fetch_timeframe_analysis(contract, tf)
+                for tf in ["15m", "1h", "2h", "4h", "1d"]
+            }
+            sig = evaluate_master_signal(analyses, decimals=decimals)
+            pos_list = [p for p in all_positions if p.get("contract") == contract]
+            open_orders = trader.get_open_orders(contract)
+            price_orders = trader.get_price_orders(contract)
+
+            if pos_list:
+                p = pos_list[0]
+                size = int(p.get("size", 0))
+                side = f"LONG {size}" if size > 0 else f"SHORT {abs(size)}"
+                entry_p = p.get("entry_price", "")
+                upnl = p.get("unrealised_pnl", "")
+            else:
+                side, entry_p, upnl = "なし", "-", "-"
+
+            entry_ord = [o for o in open_orders if not o.get("is_reduce_only")]
+            wait_str = f"{entry_ord[0]['size']}枚 @ {entry_ord[0]['price']}" if entry_ord else "なし"
+            trig_prices = [
+                f"rule{po.get('trigger', {}).get('rule')}:{po.get('trigger', {}).get('price')}"
+                for po in price_orders
+            ]
+            sl_tp_str = " / ".join(trig_prices) if trig_prices else "-"
+
+            tf_1h = analyses["1h"]
+            arrow = lambda d: "↑" if d > 0 else "↓"
+            slope_1h = f"{arrow(tf_1h.dir1)}/{arrow(tf_1h.dir2)}/{arrow(tf_1h.dir3)}"
+            note = "新規エントリー対象" if contract == "BTC_USDT" else "監視のみ（決済管理）"
+
+            rows.append([
+                contract,
+                sig["current_price"],
+                side,
+                entry_p,
+                upnl,
+                wait_str,
+                sl_tp_str,
+                f"{sig['signal_type']} ({sig['signal_grade']})",
+                analyses["15m"].stage_name,
+                analyses["1h"].stage_name,
+                analyses["2h"].stage_name,
+                analyses["4h"].stage_name,
+                analyses["1d"].stage_name,
+                slope_1h,
+                note,
+            ])
+
+        payload = json.dumps({
+            "updated_at": jst_now,
+            "account": {
+                "total": round(float(acc.get("total", 0.0)), 2),
+                "available": round(float(acc.get("available", 0.0)), 2),
+                "unrealised_pnl": round(float(acc.get("unrealised_pnl", 0.0)), 2),
+            },
+            "contracts": rows,
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            webhook_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15):
+            log("Googleスプレッドシートへ最新状況を送信しました")
+    except Exception as exc:
+        log(f"警告: スプレッドシートへの状況送信に失敗しました: {exc}")
+
+
 def run_cycle(trader: GateTrader) -> None:
     """1サイクル分のBTC特化エントリーおよび既存ポジション・残注文の管理を実行する。"""
     acc = trader.get_account()
@@ -296,6 +385,8 @@ def run_cycle(trader: GateTrader) -> None:
         has_orders = bool(trader.get_open_orders(contract) or trader.get_price_orders(contract))
         if has_pos or has_orders:
             ensure_orders_for_contract(trader, contract, total_equity, allow_new_entry=False)
+
+    push_status_to_sheet(trader)
 
 
 def main() -> None:
