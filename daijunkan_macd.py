@@ -216,31 +216,37 @@ def evaluate_master_signal(analyses: dict[str, TimeframeAnalysis], decimals: int
         resistance_band_low = min(tf_1h.ema40, tf_2h.ema20)
         resistance_band_high = max(tf_1h.ema40, tf_2h.ema20)
 
-        # 1時間足が第3または第4ステージで、MACD1とMACD2の両方が明確に下向きに揃ったときのみショートを狙う
-        if tf_1h.stage in (3, 4) and tf_1h.dir1 == -1 and tf_1h.dir2 == -1:
+        # 1時間足が第3・4ステージ＆MACD1・2下向き、さらに15分足も第3・4ステージ＆MACD1下向きで完全一致したときのみショート
+        if (
+            tf_1h.stage in (3, 4)
+            and tf_1h.dir1 == -1
+            and tf_1h.dir2 == -1
+            and tf_15m.stage in (3, 4)
+            and tf_15m.dir1 == -1
+        ):
             if price < tf_1h.ema20 - tf_1h.atr * 1.2:
                 signal_type = "SHORT_LIMIT_WAIT"
                 signal_grade = "Aシグナル：戻り待ちショート（下げ過ぎ追従防止）"
                 action_summary = (
-                    "下降トレンドですが直近で下げ過ぎているため、1時間足EMA5付近への小戻りを待ってからショートします。"
+                    "下降トレンドですが直近で下げ過ぎているため、EMA付近へ戻って15分足が再反転するまで待機します。"
                 )
                 entry_price = round(tf_1h.ema5, decimals)
             else:
                 signal_type = "SHORT_NOW"
-                signal_grade = "特Aシグナル：戻り売り本命（ステージ＆MACD完全一致）"
+                signal_grade = "特Aシグナル：戻り売り本命（4h/2h/1h/15m＆MACD完全一致）"
                 action_summary = (
-                    "上位足（4h・2h）と1時間足が下降ステージに揃い、1時間足のMACD1・MACD2も下向きに転換しました。"
+                    "上位足（4h・2h）・1時間足・15分足がすべて下降ステージ＆MACD下向きに揃いました。"
                 )
-                entry_price = round(max(price, tf_15m.ema5), decimals)
+                entry_price = round(price, decimals)
             stop_loss = round(entry_price + tf_1h.atr * 1.5, decimals)
             tp1 = round(entry_price - tf_1h.atr * 2.8, decimals)
             tp2 = round(entry_price - tf_4h.atr * 2.8, decimals)
         else:
             signal_type = "WAIT"
-            signal_grade = f"様子見・待機（1時間足が{tf_1h.stage_name}で反発中または方向不一致）"
+            signal_grade = f"様子見・待機（1h={tf_1h.stage_name}, 15m={tf_15m.stage_name}で方向不一致）"
             action_summary = (
-                "上位足は第4ステージですが、1時間足のMACD1・MACD2がまだ下向きに揃っていないため、"
-                "反発が終わって反転を確認するまで新規ショートは待機します。"
+                "上位足は第4ステージですが、1時間足または15分足がまだ下向きに揃っていないため、"
+                "反発が終わって15分足まで下向きに反転するまで新規ショートは待機します。"
             )
             entry_price = round(resistance_band_high, decimals)
             stop_loss = round(resistance_band_high + tf_1h.atr * 1.5, decimals)
@@ -251,26 +257,33 @@ def evaluate_master_signal(analyses: dict[str, TimeframeAnalysis], decimals: int
         support_band_high = max(tf_1h.ema40, tf_2h.ema20)
         support_band_low = min(tf_1h.ema40, tf_2h.ema20)
 
-        if tf_1h.stage in (6, 1) and tf_1h.dir1 == 1 and tf_1h.dir2 == 1:
+        # 1時間足が第6・1ステージ＆MACD1・2上向き、さらに15分足も第6・1ステージ＆MACD1上向きで完全一致したときのみロング
+        if (
+            tf_1h.stage in (6, 1)
+            and tf_1h.dir1 == 1
+            and tf_1h.dir2 == 1
+            and tf_15m.stage in (6, 1)
+            and tf_15m.dir1 == 1
+        ):
             if price > tf_1h.ema20 + tf_1h.atr * 1.2:
                 signal_type = "LONG_LIMIT_WAIT"
                 signal_grade = "Aシグナル：押し目待ちロング（上げ過ぎ追従防止）"
                 action_summary = (
-                    "上昇トレンドですが直近で上げ過ぎているため、1時間足EMA5付近への押し目を待ってからロングします。"
+                    "上昇トレンドですが直近で上げ過ぎているため、EMA付近へ押して15分足が再反転するまで待機します。"
                 )
                 entry_price = round(tf_1h.ema5, decimals)
             else:
                 signal_type = "LONG_NOW"
-                signal_grade = "特Aシグナル：押し目買い本命（ステージ＆MACD完全一致）"
-                action_summary = "上位足と1時間足が上昇ステージで揃い、MACD1・MACD2も上向きです。"
-                entry_price = round(min(price, tf_15m.ema5), decimals)
+                signal_grade = "特Aシグナル：押し目買い本命（4h/2h/1h/15m＆MACD完全一致）"
+                action_summary = "上位足・1時間足・15分足がすべて上昇ステージ＆MACD上向きに揃いました。"
+                entry_price = round(price, decimals)
             stop_loss = round(entry_price - tf_1h.atr * 1.5, decimals)
             tp1 = round(entry_price + tf_1h.atr * 2.8, decimals)
             tp2 = round(entry_price + tf_4h.atr * 2.8, decimals)
         else:
             signal_type = "WAIT"
-            signal_grade = f"様子見・待機（1時間足が{tf_1h.stage_name}で調整中）"
-            action_summary = "上位足は上昇ですが、1時間足のMACD1・MACD2が上向きに揃うまで待機します。"
+            signal_grade = f"様子見・待機（1h={tf_1h.stage_name}, 15m={tf_15m.stage_name}で方向不一致）"
+            action_summary = "上位足は上昇ですが、1時間足と15分足のMACDが上向きに揃うまで待機します。"
             entry_price = round(support_band_low, decimals)
             stop_loss = round(support_band_low - tf_1h.atr * 1.5, decimals)
             tp1 = round(price + tf_1h.atr * 2.8, decimals)
